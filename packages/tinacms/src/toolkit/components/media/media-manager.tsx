@@ -32,10 +32,16 @@ import {
   TextCursorInput,
   X,
 } from 'lucide-react';
-import React, { useEffect, useState, forwardRef, useRef } from 'react';
-import { createContext, useContext } from 'react';
-import * as dropzone from 'react-dropzone';
+import React, {
+  createContext,
+  forwardRef,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { FileError } from 'react-dropzone';
+import * as dropzone from 'react-dropzone';
 import {
   MediaManagerContentDeletedEvent,
   MediaManagerContentUploadedEvent,
@@ -53,19 +59,20 @@ import {
 import { Breadcrumb } from './breadcrumb';
 import { CopyField } from './copy-field';
 import {
+  checkerboardStyle,
   GridFolderItem,
   GridMediaItem,
   ListMediaItem,
-  checkerboardStyle,
 } from './media-item';
 import { DeleteModal, NewFolderModal, RenameModal } from './modal';
 import {
-  DEFAULT_MEDIA_UPLOAD_TYPES,
   absoluteImgURL,
+  DEFAULT_MEDIA_UPLOAD_TYPES,
   dropzoneAcceptFromExtensions,
   dropzoneAcceptFromString,
   isImage,
 } from './utils';
+
 const { useDropzone } = dropzone;
 // Can not use path.join on the frontend
 const join = function (...parts) {
@@ -593,6 +600,8 @@ export function MediaPicker({
       {deleteModalOpen && (
         <DeleteModal
           filename={activeItem ? activeItem.filename : ''}
+          cms={cms}
+          src={activeItem ? (activeItem.src ?? '') : ''}
           deleteFunc={async () => {
             if (activeItem) {
               await deleteMediaItem(activeItem);

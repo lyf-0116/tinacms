@@ -2,7 +2,14 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MediaRenameError } from '@toolkit/core/media';
 import { ModalProvider } from '@toolkit/react-modals';
 import React from 'react';
-import { RenameModal } from './modal';
+import { checkMediaReferences } from './media-reference-check';
+import { DeleteModal, RenameModal } from './modal';
+
+vi.mock('./media-reference-check', () => ({
+  checkMediaReferences: vi.fn(),
+}));
+
+const mockedCheckMediaReferences = vi.mocked(checkMediaReferences);
 
 const renderModal = (
   props: Partial<React.ComponentProps<typeof RenameModal>> = {}
@@ -167,5 +174,89 @@ describe('RenameModal', () => {
     expect(renameFunc).toHaveBeenCalledTimes(1);
 
     release();
+  });
+});
+
+describe('DeleteModal', () => {
+  const renderDelete = (result: {
+    searched: boolean;
+    references: {
+      collectionName: string;
+      collectionLabel: string;
+      breadcrumbs: string[];
+      editUrl: string;
+      unsaved: boolean;
+    }[];
+  }) => {
+    const deleteFunc = vi.fn().mockResolvedValue(undefined);
+    const close = vi.fn();
+    mockedCheckMediaReferences.mockResolvedValue(result);
+    const cms = {
+      api: { tina: {} },
+      plugins: { all: vi.fn().mockReturnValue([]) },
+    } as unknown as React.ComponentProps<typeof DeleteModal>['cms'];
+    render(
+      <ModalProvider>
+        <DeleteModal
+          filename='photo.jpg'
+          src='/uploads/photo.jpg'
+          cms={cms}
+          deleteFunc={deleteFunc}
+          close={close}
+        />
+      </ModalProvider>
+    );
+    return { deleteFunc, close };
+  };
+
+  afterEach(() => {
+    mockedCheckMediaReferences.mockReset();
+  });
+
+  it('blocks deletion and lists the referencing documents when references are found', async () => {
+    const { deleteFunc } = renderDelete({
+      searched: true,
+      references: [
+        {
+          collectionName: 'posts',
+          collectionLabel: 'Posts',
+          breadcrumbs: ['hello-world'],
+          editUrl: '',
+          unsaved: false,
+        },
+      ],
+    });
+
+    await waitFor(() =>
+      expect(screen.getByText(/can't be deleted/)).toBeTruthy()
+    );
+    expect(screen.queryByText('Delete')).toBeNull();
+    fireEvent.click(screen.getByText('Close'));
+    expect(deleteFunc).not.toHaveBeenCalled();
+  });
+
+  it('allows deletion when no reference is found', async () => {
+    const { deleteFunc, close } = renderDelete({
+      searched: true,
+      references: [],
+    });
+
+    const button = await waitFor(() =>
+      screen.getByText('Delete').closest('button')
+    );
+    fireEvent.click(button);
+
+    await waitFor(() => expect(deleteFunc).toHaveBeenCalledTimes(1));
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('still allows deletion with a warning when the reference check did not complete', async () => {
+    renderDelete({ searched: false, references: [] });
+
+    const warning = await waitFor(() =>
+      screen.getByText(/reference check didn't complete/)
+    );
+    expect(warning).toBeTruthy();
+    expect(screen.getByText('Delete').closest('button')).toBeTruthy();
   });
 });

@@ -1,6 +1,6 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
 import { useCMS } from '@toolkit/react-core';
-import { scanAllMedia, type MediaUsage } from './media-usage-scanner';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { type MediaUsage, scanAllMedia } from './media-usage-scanner';
 
 export const useMediaUsageScanner = () => {
   const cms = useCMS();
@@ -41,5 +41,6 @@ export const useMediaUsageScanner = () => {
     errorOccurred,
     progress,
     refresh: scanMedia,
+    setMediaItems,
   };
 };

@@ -1,29 +1,29 @@
-import React, { useMemo, useState } from 'react';
+import type { ScreenComponentProps } from '@toolkit/react-screens';
+import { useCMS } from '@toolkit/react-tinacms';
 import {
+  CheckCircle2,
+  Database,
   Image,
   ImageOff,
-  Database,
   RefreshCw,
-  CheckCircle2,
 } from 'lucide-react';
-import { Button } from '../../ui/button';
-import {
-  DashboardTitleBar,
-  DashboardLoadingState,
-  DashboardErrorState,
-} from '../dashboard-ui';
-import type { ScreenComponentProps } from '@toolkit/react-screens';
-import type { MediaUsage } from './media-usage-scanner';
-import { useMediaUsageScanner } from './useMediaUsageScanner';
-import { MediaLightbox } from './media-lightbox';
-import { MediaUsageTable } from './media-usage-table';
-import { useEffect } from 'react';
-import { captureEvent } from '../../../../lib/posthog/posthogProvider';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   MediaUsageDashboardOpenedEvent,
   MediaUsageDashboardRefreshedEvent,
   MediaUsageDashboardRefreshedPayload,
 } from '../../../../lib/posthog/posthog';
+import { captureEvent } from '../../../../lib/posthog/posthogProvider';
+import { Button } from '../../ui/button';
+import {
+  DashboardErrorState,
+  DashboardLoadingState,
+  DashboardTitleBar,
+} from '../dashboard-ui';
+import { MediaLightbox } from './media-lightbox';
+import type { MediaUsage } from './media-usage-scanner';
+import { MediaUsageTable } from './media-usage-table';
+import { useMediaUsageScanner } from './useMediaUsageScanner';
 
 /**
  * Media Usage Dashboard component that displays media files and their usage across the CMS
@@ -36,9 +36,16 @@ export const MediaUsageDashboard = ({
     captureEvent(MediaUsageDashboardOpenedEvent);
   }, []);
 
-  const { mediaItems, isLoading, errorOccurred, progress, refresh } =
-    useMediaUsageScanner();
+  const {
+    mediaItems,
+    isLoading,
+    errorOccurred,
+    progress,
+    refresh,
+    setMediaItems,
+  } = useMediaUsageScanner();
   const [lightboxImage, setLightboxImage] = useState<MediaUsage | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<MediaUsage | null>(null);
 
   const stats = useMemo(() => {
     const unusedCount = mediaItems.filter(
@@ -123,11 +130,96 @@ export const MediaUsageDashboard = ({
         mediaItems={mediaItems}
         onClose={onClose}
         onPreview={setLightboxImage}
+        onDeleteUnused={setPendingDelete}
       />
       <MediaLightbox
         item={lightboxImage}
         onClose={() => setLightboxImage(null)}
       />
+      {pendingDelete ? (
+        <UnusedDeleteConfirm
+          item={pendingDelete}
+          onCancel={() => setPendingDelete(null)}
+          onDeleted={(deleted) => {
+            setMediaItems((current) =>
+              current.filter((entry) => entry.media.src !== deleted.media.src)
+            );
+            setPendingDelete(null);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+};
+
+const UnusedDeleteConfirm = ({
+  item,
+  onCancel,
+  onDeleted,
+}: {
+  item: MediaUsage;
+  onCancel: () => void;
+  onDeleted: (item: MediaUsage) => void;
+}) => {
+  const cms = useCMS();
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const onProtectedBranch = cms.api?.tina?.usingProtectedBranch?.() === true;
+
+  return (
+    <div
+      role='dialog'
+      aria-modal='true'
+      className='fixed inset-0 z-[5000] flex items-center justify-center bg-black/40 p-4'
+      onClick={onCancel}
+    >
+      <div
+        className='w-full max-w-md rounded-lg bg-white p-6 shadow-xl'
+        onClick={(event) => event.stopPropagation()}
+      >
+        <h2 className='m-0 mb-3 text-lg font-semibold text-gray-800'>
+          Delete {item.media.filename}?
+        </h2>
+        {onProtectedBranch ? (
+          <p className='m-0 mb-4 text-sm text-amber-600'>
+            This branch is protected. Delete the file from a working branch
+            instead; the change then goes through the branch review workflow.
+          </p>
+        ) : (
+          <p className='m-0 mb-4 text-sm text-gray-600'>
+            No saved document or open form references this file. Deleted files
+            can&apos;t be brought back from here.
+          </p>
+        )}
+        {error ? (
+          <p role='alert' className='mb-4 text-sm text-red-600'>
+            {error}
+          </p>
+        ) : null}
+        <div className='flex justify-end gap-3'>
+          <Button variant='outline' disabled={deleting} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            variant='destructive'
+            disabled={deleting || onProtectedBranch}
+            onClick={async () => {
+              setDeleting(true);
+              setError(null);
+              try {
+                await cms.media.delete(item.media);
+                onDeleted(item);
+              } catch (cause) {
+                console.error('Error deleting unused media:', cause);
+                setError('The file could not be deleted. Please try again.');
+                setDeleting(false);
+              }
+            }}
+          >
+            {deleting ? 'Deleting…' : 'Delete'}
+          </Button>
+        </div>
+      </div>
     </div>
   );
 };

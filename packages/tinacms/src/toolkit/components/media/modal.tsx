@@ -1,3 +1,4 @@
+import type { TinaCMS } from '@tinacms/toolkit';
 import { Input } from '@toolkit/fields';
 import { LoadingDots } from '@toolkit/form-builder';
 import {
@@ -9,12 +10,18 @@ import {
 } from '@toolkit/react-modals';
 import { Button } from '@toolkit/styles';
 import React from 'react';
+import {
+  checkMediaReferences,
+  type MediaReference,
+} from './media-reference-check';
 import { previewRename, splitFilename } from './utils';
 
 interface DeleteModalProps {
   close(): void;
   deleteFunc(): Promise<void>;
   filename: string;
+  cms: TinaCMS;
+  src: string;
 }
 interface NewFolderModalProps {
   onSubmit(filename: string): void;
@@ -138,39 +145,114 @@ export const DeleteModal = ({
   close,
   deleteFunc,
   filename,
+  cms,
+  src,
 }: DeleteModalProps) => {
   const [processing, setProcessing] = React.useState(false);
+  const [check, setCheck] = React.useState<{
+    searched: boolean;
+    references: MediaReference[];
+  } | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    checkMediaReferences(cms, src)
+      .then((result) => {
+        if (active) setCheck(result);
+      })
+      .catch((error) => {
+        console.error('Error checking media references:', error);
+        if (active) setCheck({ searched: false, references: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [cms, src]);
+
+  const checking = check === null;
+  const blockingReferences = check?.references ?? [];
+  const blocked = !checking && check.searched && blockingReferences.length > 0;
+  const onProtectedBranch = cms.api?.tina?.usingProtectedBranch?.() === true;
   return (
     <Modal>
       <PopupModal>
         <ModalHeader close={close}>Delete {filename}</ModalHeader>
         <ModalBody padded={true}>
-          <p>
-            Are you sure you want to delete <strong>{filename}</strong>?
-          </p>
+          {onProtectedBranch ? (
+            <p className='text-amber-600'>
+              This branch is protected. Delete it from a working branch instead;
+              the change then goes through the branch review workflow.
+            </p>
+          ) : checking ? (
+            <p className='flex items-center gap-2 text-gray-500'>
+              Checking where this file is used
+              <LoadingDots />
+            </p>
+          ) : blocked ? (
+            <div className='flex flex-col gap-3'>
+              <p className='text-red-600 font-medium'>
+                This file is used by {blockingReferences.length}{' '}
+                {blockingReferences.length === 1 ? 'document' : 'documents'} and
+                can&apos;t be deleted until those references are removed or
+                replaced.
+              </p>
+              <ul className='m-0 max-h-48 overflow-y-auto list-none p-0 flex flex-col gap-1.5'>
+                {blockingReferences.map((reference) => (
+                  <li
+                    key={`${reference.collectionName}:${reference.breadcrumbs.join('/')}`}
+                    className='rounded border border-gray-200 px-3 py-2 text-sm'
+                  >
+                    <span className='font-medium'>
+                      {reference.breadcrumbs.join('/')}
+                    </span>
+                    <span className='text-gray-500'>
+                      {' '}
+                      — {reference.collectionLabel}
+                      {reference.unsaved ? ' (unsaved)' : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <div className='flex flex-col gap-2'>
+              <p>
+                Are you sure you want to delete <strong>{filename}</strong>?
+              </p>
+              {!check.searched ? (
+                <p className='text-sm text-amber-600'>
+                  The reference check didn&apos;t complete, so some documents
+                  using this file may not be listed. Deleting it could break
+                  their images.
+                </p>
+              ) : null}
+            </div>
+          )}
         </ModalBody>
         <ModalActions>
           <Button style={{ flexGrow: 2 }} disabled={processing} onClick={close}>
-            Cancel
+            {blocked || onProtectedBranch ? 'Close' : 'Cancel'}
           </Button>
-          <Button
-            style={{ flexGrow: 3 }}
-            disabled={processing}
-            variant='danger'
-            onClick={async () => {
-              setProcessing(true);
-              try {
-                await deleteFunc();
-              } catch (e) {
-                console.error(e);
-              } finally {
-                close();
-              }
-            }}
-          >
-            <span className='mr-1'>Delete</span>
-            {processing && <LoadingDots />}
-          </Button>
+          {!blocked && !onProtectedBranch ? (
+            <Button
+              style={{ flexGrow: 3 }}
+              disabled={processing || checking}
+              variant='danger'
+              onClick={async () => {
+                setProcessing(true);
+                try {
+                  await deleteFunc();
+                } catch (e) {
+                  console.error(e);
+                } finally {
+                  close();
+                }
+              }}
+            >
+              <span className='mr-1'>Delete</span>
+              {processing && <LoadingDots />}
+            </Button>
+          ) : null}
         </ModalActions>
       </PopupModal>
     </Modal>

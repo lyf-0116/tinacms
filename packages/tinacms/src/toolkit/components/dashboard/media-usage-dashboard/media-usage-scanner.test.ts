@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
 import type { TinaCMS } from '@tinacms/toolkit';
+import { describe, expect, it, vi } from 'vitest';
 import { scanAllMedia } from './media-usage-scanner';
 
 // Creates a minimal stub media item for cms.media.list
@@ -53,6 +53,7 @@ const buildStubCms = ({
   customRouter,
   tinaPreview,
   tinaBasePath,
+  openForms = [],
 }: {
   mediaItems?: ReturnType<typeof makeStubMediaItem>[];
   collectionNames?: string[];
@@ -60,6 +61,7 @@ const buildStubCms = ({
     string,
     ReturnType<typeof makeStubDocumentEdge>[]
   >;
+  openForms?: { id: string; label: string; values: unknown }[];
   customRouter?: (args: {
     document: {
       _sys: {
@@ -114,6 +116,13 @@ const buildStubCms = ({
         if (flag === 'tina-basepath') return tinaBasePath;
         return undefined;
       }),
+    },
+    plugins: {
+      all: vi
+        .fn()
+        .mockImplementation((type: string) =>
+          type === 'form' ? openForms : []
+        ),
     },
   } as unknown as TinaCMS;
 };
@@ -880,6 +889,115 @@ describe('scanAllMedia', () => {
 
       // Assert: Media item type
       expect(result[0].type).toBe('other');
+    });
+  });
+
+  describe('Normalized Reference Matching', () => {
+    it.each([
+      ['relative path', 'uploads/img1.png'],
+      ['encoded path', '/uploads/img%31.png'],
+      ['resize query parameters', '/uploads/img1.png?width=320&height=240'],
+      ['absolute delivery URL', 'https://cdn.example.com/uploads/img1.png'],
+    ])('matches a reference stored as a %s', async (_label, reference) => {
+      const mediaItem = makeStubMediaItem(
+        'img1',
+        'img1.png',
+        '/uploads/img1.png'
+      );
+      const cms = buildStubCms({
+        mediaItems: [mediaItem],
+        collectionNames: ['posts'],
+        documentsByCollection: {
+          posts: [makeStubDocumentEdge('posts', { hero: reference })],
+        },
+      });
+
+      const result = await scanAllMedia(cms);
+
+      expect(result[0].usedIn).toHaveLength(1);
+    });
+
+    it('matches references embedded inside rich-text prose', async () => {
+      const mediaItem = makeStubMediaItem(
+        'img1',
+        'img1.png',
+        '/uploads/img1.png'
+      );
+      const cms = buildStubCms({
+        mediaItems: [mediaItem],
+        collectionNames: ['posts'],
+        documentsByCollection: {
+          posts: [
+            makeStubDocumentEdge('posts', {
+              body: 'Look at ![x](/uploads/img1.png?w=10) now',
+            }),
+          ],
+        },
+      });
+
+      const result = await scanAllMedia(cms);
+
+      expect(result[0].usedIn).toHaveLength(1);
+    });
+  });
+
+  describe('Unsaved Forms', () => {
+    it('counts a reference that only exists in an open unsaved form', async () => {
+      const mediaItem = makeStubMediaItem(
+        'img1',
+        'img1.png',
+        '/uploads/img1.png'
+      );
+      const cms = buildStubCms({
+        mediaItems: [mediaItem],
+        collectionNames: ['posts'],
+        documentsByCollection: {
+          posts: [makeStubDocumentEdge('posts', {})],
+        },
+        openForms: [
+          {
+            id: 'posts/new-post.md',
+            label: 'New post',
+            values: { hero: 'uploads/img1.png?width=100' },
+          },
+        ],
+      });
+
+      const result = await scanAllMedia(cms);
+
+      expect(result[0].usedIn).toHaveLength(1);
+      expect(result[0].usedIn[0].unsaved).toBe(true);
+    });
+
+    it('lists a document once when the saved copy and an open form both reference it', async () => {
+      const mediaItem = makeStubMediaItem(
+        'img1',
+        'img1.png',
+        '/uploads/img1.png'
+      );
+      const cms = buildStubCms({
+        mediaItems: [mediaItem],
+        collectionNames: ['posts'],
+        documentsByCollection: {
+          posts: [
+            makeStubDocumentEdge('posts', { hero: '/uploads/img1.png' }, [
+              'saved-post',
+            ]),
+          ],
+        },
+        openForms: [
+          {
+            id: 'posts/saved-post.md',
+            label: 'saved-post',
+            values: { hero: '/uploads/img1.png' },
+          },
+        ],
+      });
+
+      const result = await scanAllMedia(cms);
+
+      expect(result[0].usedIn).toHaveLength(1);
+      expect(result[0].usedIn[0].unsaved).toBe(false);
     });
   });
 });

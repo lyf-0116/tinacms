@@ -1,11 +1,3 @@
-import {
-  flexRender,
-  getCoreRowModel,
-  getExpandedRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
-  useReactTable,
-} from '@tanstack/react-table';
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -15,12 +7,21 @@ import type {
   SortingState,
 } from '@tanstack/react-table';
 import {
+  flexRender,
+  getCoreRowModel,
+  getExpandedRowModel,
+  getFilteredRowModel,
+  getSortedRowModel,
+  useReactTable,
+} from '@tanstack/react-table';
+import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   ChevronDown,
   Clapperboard,
   File,
+  Trash2,
 } from 'lucide-react';
 import React, {
   useCallback,
@@ -45,6 +46,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '../../../fields/plugins/mdx-field-plugin/plate/components/plate-ui/tooltip';
+import { Button } from '../../ui/button';
 import {
   Select,
   SelectContent,
@@ -103,7 +105,8 @@ const usageFilterFn: FilterFn<MediaUsage> = (
 };
 
 const getMediaColumns = (
-  onPreview?: (item: MediaUsage) => void
+  onPreview?: (item: MediaUsage) => void,
+  onDeleteUnused?: (item: MediaUsage) => void
 ): ColumnDef<MediaUsage>[] => [
   {
     // Hidden behavior-only column so TanStack can filter by media type.
@@ -291,16 +294,43 @@ const getMediaColumns = (
     },
     filterFn: usageFilterFn,
   },
+  {
+    id: 'actions',
+    header: () => (
+      <span className='font-medium text-muted-foreground'>Actions</span>
+    ),
+    cell: ({ row }) => {
+      if (getUsageCount(row.original) > 0) return null;
+      return (
+        <Button
+          type='button'
+          variant='ghost'
+          size='sm'
+          className='text-red-600 hover:text-red-700'
+          onClick={(event) => {
+            event.stopPropagation();
+            onDeleteUnused?.(row.original);
+          }}
+          aria-label={`Delete unused file ${row.original.media.filename}`}
+        >
+          <Trash2 className='h-4 w-4' />
+        </Button>
+      );
+    },
+    enableSorting: false,
+  },
 ];
 
 export const MediaUsageTable = ({
   mediaItems,
   onClose,
   onPreview,
+  onDeleteUnused,
 }: {
   mediaItems: MediaUsage[];
   onClose?: () => void;
   onPreview: (item: MediaUsage) => void;
+  onDeleteUnused?: (item: MediaUsage) => void;
 }) => {
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>(
     DEFAULT_COLUMN_FILTERS
@@ -311,7 +341,10 @@ export const MediaUsageTable = ({
   const sentinelRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const columns = useMemo(() => getMediaColumns(onPreview), [onPreview]);
+  const columns = useMemo(
+    () => getMediaColumns(onPreview, onDeleteUnused),
+    [onPreview, onDeleteUnused]
+  );
 
   const typeFilter =
     (columnFilters.find((filter) => filter.id === 'type')?.value as
@@ -421,7 +454,9 @@ export const MediaUsageTable = ({
                             ? 'w-[14rem]'
                             : header.column.id === 'usage'
                               ? 'w-[5.5rem]'
-                              : ''
+                              : header.column.id === 'actions'
+                                ? 'w-[6rem]'
+                                : ''
                     }`}
                   >
                     {header.isPlaceholder
@@ -453,11 +488,9 @@ export const MediaUsageTable = ({
                   <TableRow
                     style={{ contentVisibility: 'auto' }}
                     onClick={() => {
-                      getUsageCount(row.original) > 0;
-                      {
-                        row.toggleExpanded();
-                        captureEvent(MediaUsageDashboardRowExpandedEvent);
-                      }
+                      if (getUsageCount(row.original) === 0) return;
+                      row.toggleExpanded();
+                      captureEvent(MediaUsageDashboardRowExpandedEvent);
                     }}
                     className={
                       getUsageCount(row.original) > 0
@@ -479,7 +512,9 @@ export const MediaUsageTable = ({
                                 ? '!px-3 !py-1.5 w-[14rem] max-w-0 overflow-hidden'
                                 : cell.column.id === 'usage'
                                   ? '!pl-2 !pr-4 !py-1.5 w-[5.5rem] text-sm font-medium text-right whitespace-nowrap'
-                                  : '!px-3 !py-1.5'
+                                  : cell.column.id === 'actions'
+                                    ? '!px-2 !py-1.5 w-[6rem]'
+                                    : '!px-3 !py-1.5'
                         }
                       >
                         {flexRender(

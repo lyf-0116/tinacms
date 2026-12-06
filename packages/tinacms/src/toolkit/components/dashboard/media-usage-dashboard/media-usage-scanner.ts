@@ -1,6 +1,10 @@
-import type { Media, MediaListOffset } from '@toolkit/core/media';
-import { isImage, isVideo } from '../../media/utils';
 import { TinaCMS } from '@tinacms/toolkit';
+import type { Media, MediaListOffset } from '@toolkit/core/media';
+import {
+  buildMediaKeyIndex,
+  findReferencedSrcs,
+} from '../../media/reference-matcher';
+import { isImage, isVideo } from '../../media/utils';
 import { MEDIA_USAGE_THUMBNAIL_SIZE } from './media-usage-thumbnails';
 
 //Represents a reference to a document where a media item is used
@@ -9,6 +13,8 @@ export interface DocumentReference {
   collectionLabel: string;
   breadcrumbs: string[];
   editUrl: string;
+  /** The reference only exists in an open, not-yet-saved form. */
+  unsaved?: boolean;
 }
 
 //Represents a media item and the documents it is used in.
@@ -108,48 +114,6 @@ const getDocumentEditUrl = async (
   return editUrl;
 };
 
-/**
- * Helper function to scan a document's _values payload for references to media items based on their src paths.
- * @param documentContent - The stringified _values payload from the GraphQL document node
- * @param mediaUsages - Pre-calculated array of media usage objects for reference scanning
- * @returns A Set of media src values referenced in the document
- */
-const scanDocumentForMedia = (
-  documentContent: string,
-  mediaUsages: MediaUsage[]
-): Set<string> => {
-  // Set to avoid counting multiple occurrences of the same media item in a single document more than once
-  const matchedSrcs = new Set<string>();
-
-  for (const mediaUsage of mediaUsages) {
-    // JSON.stringify the src so its escaping matches the stringified document content
-    // (e.g. quotes become \", backslashes become \\)
-    const src = JSON.stringify(mediaUsage.media.src).slice(1, -1);
-
-    let index = documentContent.indexOf(src);
-
-    while (index !== -1) {
-      // Evaluate characters before and after to check false positives (e.g. 'img1.png' should not match 'big-img1.png' or 'img1.png2')
-      const prevChar = documentContent[index - 1];
-      const nextChar = documentContent[index + src.length];
-
-      // A match is valid if the character before and after the src is NOT a valid filename/URL character
-      const isPrevValid = !prevChar || !/[a-zA-Z0-9_.%~+-]/.test(prevChar);
-      const isNextValid = !nextChar || !/[a-zA-Z0-9_.%~+-]/.test(nextChar);
-
-      if (isPrevValid && isNextValid) {
-        matchedSrcs.add(mediaUsage.media.src);
-        break;
-      }
-
-      // False positive, continue searching (-1 if not found)
-      index = documentContent.indexOf(src, index + 1);
-    }
-  }
-
-  return matchedSrcs;
-};
-
 // Note: in local mode, the media store does not generate actual thumbnails, it returns the full
 // resolution image src regardless of the requested size.
 const THUMBNAIL_SIZES = [MEDIA_USAGE_THUMBNAIL_SIZE];
@@ -232,13 +196,11 @@ const collectAllMedia = async (
 const scanCollectionForMediaUsage = async (
   cms: TinaCMS,
   collectionMeta: { name: string; label?: string },
-  mediaSrcToUsageMap: Record<string, MediaUsage>
+  mediaSrcToUsageMap: Record<string, MediaUsage>,
+  mediaKeyIndex: ReadonlyMap<string, Set<string>>
 ) => {
   let hasNextPage: boolean = true;
   let after: string | undefined = undefined;
-
-  // Pre-calculate the media usages array
-  const mediaUsages = Object.values(mediaSrcToUsageMap);
 
   // Fetch _sys fully because `ui.router` could utilize any of them to construct a route
   const listQuery = `
@@ -296,10 +258,11 @@ const scanCollectionForMediaUsage = async (
 
         const edge = edges[i];
 
-        // Scan document values for media references
-        const matchedSrcs = scanDocumentForMedia(
-          JSON.stringify(edge.node._values),
-          mediaUsages
+        // Scan document values for media references on normalized path keys,
+        // so relative, encoded and query-suffixed variants all match.
+        const matchedSrcs = findReferencedSrcs(
+          edge.node._values,
+          mediaKeyIndex
         );
 
         if (matchedSrcs.size === 0) continue;
@@ -315,6 +278,7 @@ const scanCollectionForMediaUsage = async (
               breadcrumbs: edge.node._sys.breadcrumbs,
               collectionLabel: collectionMeta.label || collectionMeta.name, // label is optional in the schema
               editUrl,
+              unsaved: false,
             });
           }
         });
@@ -323,6 +287,54 @@ const scanCollectionForMediaUsage = async (
       console.error(`Error processing collection ${collectionMeta.name}:`, e);
       throw e;
     }
+  }
+};
+
+/**
+ * References held by forms that are open in the editor but not saved yet.
+ * Without this pass, deleting right after picking an image removes a file the
+ * document is about to reference. Each form counts once per media item.
+ */
+const scanUnsavedFormsForMediaUsage = (
+  cms: TinaCMS,
+  mediaSrcToUsageMap: Record<string, MediaUsage>,
+  mediaKeyIndex: ReadonlyMap<string, Set<string>>
+) => {
+  let forms: ReadonlyArray<{
+    id: unknown;
+    label: string;
+    values: unknown;
+  }> = [];
+  try {
+    forms = cms.plugins.all('form') as unknown as typeof forms;
+  } catch {
+    return;
+  }
+
+  for (const form of forms) {
+    if (!form.values) continue;
+    const matchedSrcs = findReferencedSrcs(form.values, mediaKeyIndex);
+    if (matchedSrcs.size === 0) continue;
+    const title =
+      typeof form.label === 'string' && form.label
+        ? form.label
+        : String(form.id);
+    const breadcrumbs = [title];
+    matchedSrcs.forEach((mediaSrc) => {
+      const usage = mediaSrcToUsageMap[mediaSrc];
+      if (!usage) return;
+      const alreadyListed = usage.usedIn.some(
+        (reference) => reference.breadcrumbs.join('/') === breadcrumbs.join('/')
+      );
+      if (alreadyListed) return;
+      usage.usedIn.push({
+        collectionName: '',
+        breadcrumbs,
+        collectionLabel: 'Unsaved changes',
+        editUrl: '',
+        unsaved: true,
+      });
+    });
   }
 };
 
@@ -343,6 +355,10 @@ export const scanAllMedia = async (
   // Collect all media items from the CMS and populate the mediaSrcToUsageMap
   await collectAllMedia(cms, mediaSrcToUsageMap, '');
 
+  // One normalized index for every scan pass, so each document is walked once
+  // instead of stringified and searched for every media item in turn.
+  const mediaKeyIndex = buildMediaKeyIndex(Object.keys(mediaSrcToUsageMap));
+
   // Get all schema collections
   const collectionMetas = cms.api.tina.schema.getCollections();
 
@@ -351,10 +367,16 @@ export const scanAllMedia = async (
     await scanCollectionForMediaUsage(
       cms,
       collectionMetas[i],
-      mediaSrcToUsageMap
+      mediaSrcToUsageMap,
+      mediaKeyIndex
     );
     onProgress?.(((i + 1) / collectionMetas.length) * 100);
   }
+
+  // Open forms last: their values include references that exist nowhere in
+  // saved documents, and a form for an already-listed document dedupes onto
+  // the saved entry so the document shows once.
+  scanUnsavedFormsForMediaUsage(cms, mediaSrcToUsageMap, mediaKeyIndex);
 
   // Return the media usage data as an array
   return Object.values(mediaSrcToUsageMap);
